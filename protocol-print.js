@@ -1,3 +1,5 @@
+import {mmaeSchema} from './mmae-data.js';
+import {renderMmaeSheet,fitMmaeValues} from './mmae-viewer.js';
 import { isReviewPage } from './page-mode.js';
 import { protocolPages } from './protocol-pages.js';
 import { renderFilledProtocolForm } from './protocol-form-overlay.js';
@@ -28,13 +30,14 @@ function flattenValues(sheet){
   }
  }
 }
-export async function printFilledProtocol({dictations={},isCurrent=()=>true}={}){
+export async function printFilledProtocol({dictations={},mmae=null,isCurrent=()=>true}={}){
  if(!isReviewPage)throw new Error('review-page-required');
  cancelProtocolPrint();
  const root=document.createElement('main');root.id='protocolPrintRoot';root.setAttribute('aria-hidden','true');prepared=root;document.body.append(root);
  try{
   const images=[],sheets=[];
-  for(const page of protocolPages){
+  for(const page of mmae?mmaeSchema.pages:protocolPages){
+   if(mmae){const sheet=document.createElement('section');sheet.className='protocol-print-page mmae-print-page';root.append(sheet);const canvas=renderMmaeSheet(sheet,page.number,mmae,{print:true});images.push(canvas.querySelector('img'));sheets.push(sheet);continue;}
    const sheet=document.createElement('section');sheet.className='protocol-print-page';sheet.dataset.pageNumber=String(page.number);sheet.setAttribute('aria-label',page.title);
    const canvas=document.createElement('div');canvas.className='protocol-form-canvas';
    const image=document.createElement('img');image.className='protocol-print-image';image.src=new URL(page.src,import.meta.url).href;image.alt=page.title;image.width=page.width;image.height=page.height;image.decoding='sync';
@@ -43,7 +46,7 @@ export async function printFilledProtocol({dictations={},isCurrent=()=>true}={})
   }
   await Promise.all(images.map(image=>image.decode()));await document.fonts?.ready;
   if(prepared!==root||!isCurrent())throw new Error('print-case-changed');
-  for(const sheet of sheets)flattenValues(sheet);
+  for(const sheet of sheets){if(mmae)fitMmaeValues(sheet);else flattenValues(sheet);}
   if(prepared!==root||!isCurrent())throw new Error('print-case-changed');
   root.removeAttribute('aria-hidden');document.body.classList.add('printing-filled-protocol');window.print();
  }catch(error){if(prepared===root)cancelProtocolPrint();throw error;}

@@ -30,6 +30,7 @@ export function compactKpiContract(definitions = kpiFields) {
 }
 
 export function prepareDictationRequest(active) {
+  if(active.kind==='mmae')return;
   if (active.kind === 'kpi') compactKpiContract(active.fieldDefinitions);
   else {
     compactFormContract(active.pageNumber);

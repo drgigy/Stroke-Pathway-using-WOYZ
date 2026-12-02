@@ -60,7 +60,7 @@ async function recoverOfflineInput(){
 }
 export function ingestKpiSnapshot(snapshot){
  cohortReady=true;if(recoveryButton)recoveryButton.disabled=false;
- allData=new Map(snapshot.docs.filter(doc=>doc.data().deleted!==true).map(doc=>[doc.id,doc.data()]));
+ allData=new Map(snapshot.docs.filter(doc=>doc.data().deleted!==true&&doc.data().noteType!=='mmae').map(doc=>[doc.id,doc.data()]));
  if(active&&caseId&&!allData.has(caseId)){hideProtocolViewer({reset:true});target?.replaceChildren(el('p','kpi-empty-section','This case was removed from the shared workspace.'));return;}
  if(active&&caseId&&allData.has(caseId)){caseData=allData.get(caseId);if(!archive)refresh();}else if(active&&standalone)refresh();
 }

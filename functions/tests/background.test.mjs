@@ -141,3 +141,19 @@ test('approved revision-2 in-flight jobs finish against the new contract without
  await f.upload();await f.service.process('take1');assert.equal(job.status,'completed');
  assert.equal(f.docs.get('workspaces/stroke/notes/patientA').protocolDictations.page1.take1.fieldVersion,3);
 });
+
+test('MMAE jobs pin the proforma type and save only MMAE fields across all pages',async()=>{
+ const {mmaeSource,mmaeVersion,validateMmaeOutput,mmaeValues}=await import('../shared/mmae-data.js');
+ const f=fixture();f.docs.set('workspaces/stroke/notes/mmaeA',{noteType:'mmae'});
+ const req=f.request('mmae_take','mmaeA');req.data.source=mmaeSource;req.data.version=mmaeVersion;
+ f.result(validateMmaeOutput({text:'Fictional MMAE case',fields:[{id:'name',value:'Fictional MMAE'},{id:'right_embolic_agent',value:'Synthetic Right'},{id:'day90_status_mrs_gcs',value:'Seen; mRS 1; GCS 15'},{id:'markwalder_stage',value:'Before MMAE'},{id:'markwalder_grade',value:'2'}]}));
+ await assert.rejects(f.service.prepare(f.request('wrong','mmaeA')));const wrong={...req,data:{...req.data,id:'wrong2',caseId:'patientA'}};await assert.rejects(f.service.prepare(wrong));
+ await f.service.prepare(req);assert.equal(f.docs.get('workspaces/stroke/dictationJobs/mmae_take').formType,'mmae');await f.upload('mmae_take');await f.service.process('mmae_take');await f.service.process('mmae_take');
+ const note=f.docs.get('workspaces/stroke/notes/mmaeA');assert.equal(mmaeValues(note).name,'Fictional MMAE');assert.equal(mmaeValues(note).markwalder_grade,'2');assert.equal(mmaeValues(note).left_embolic_agent,undefined);assert.equal(note.protocolDictations,undefined);assert.equal(note.kpiEntries,undefined);assert.equal(f.docs.get('workspaces/stroke/notes/patientA').mmaeEntries,undefined);assert.equal(f.files.size,0);assert.equal(f.count(),1);
+});
+test('MMAE Gemini request uses its own proforma contract and validates returned fields',async()=>{
+ const original=globalThis.fetch;try{
+  globalThis.fetch=async(url,request)=>{const body=JSON.parse(request.body);assert(body.systemInstruction.parts[0].text.includes('Markwalder'));assert(!body.systemInstruction.parts[0].text.includes('Exact KPI contract'));assert(body.generationConfig.responseSchema.properties.fields.items.properties.id.enum.includes('right_embolic_agent'));return {ok:true,json:async()=>({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({speechDetected:true,text:'Fictional MMAE',fields:[{id:'name',value:'Fictional'}]})}]}}]})};};
+  const output=await transcribeCase({audio:Buffer.from('synthetic'),mimeType:'audio/mp4',recordedAt:'2026-12-02T09:00:00+05:30',key:'fake',formType:'mmae'});assert.equal(output.fields.name,'Fictional');assert.equal(output.pages,undefined);
+ }finally{globalThis.fetch=original;}
+});

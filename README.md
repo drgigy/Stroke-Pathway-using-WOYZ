@@ -1,5 +1,16 @@
 # WOYZ Stroke - shared KPI workspace
 
+### MMAE proforma workflow (2026-12-02)
+
+User Home has **Start MMAE case**. It creates a shared `noteType: 'mmae'` record in the existing `workspaces/stroke/notes` collection and opens the supplied four-page MMAE proforma. All approved accounts see it in Cases; review entry points support corrections, dictation-history review and printing all four filled pages. MMAE records are excluded from stroke timing dashboards and stroke KPI cohorts. No access rules or other Firebase projects are changed.
+
+`mmae/mmae-proforma.pdf` is an unchanged copy of the supplied blank v17 PDF (SHA-256 `212bc0338393111e75013ac9ad135d4012461edad95913ea43065fdd1fd415bb`). `scripts/import-mmae.py` produces four vector views and `mmae-schema.js`, with 155 mapped cells/blanks. Composite cells retain labelled components, units and right/left or visit-timepoint qualifiers. Filled cells are overlaid within the original proforma; tapping reads the full value, and reviewers can save a correction. No signature is generated. Original blank forms are cached only as static templates, separately from clinical data.
+
+The existing microphone, movable recorder, Pause/Resume, Stop/upload and background processing are reused. A job is pinned to its case and validated proforma revision. The server chooses the MMAE extraction schema from the reserved case type, maps across all four pages, and writes versioned `mmaeEntries`. Stroke and MMAE contracts cannot be interchanged. The full faithful transcript is retained; undictated values remain blank. Side, diagnostic/preprocedure CT, and 30/90/180-day clinical and CT follow-up are distinct. Explicit Markwalder grades require an assessment stage; neither scores nor local failure or devascularization are inferred. Later manual corrections/clears and newer recordings take precedence over delayed workers. Failed manual saves retain their exact operation for retry; after reconnect, use **Recover pending MMAE input** for that same case. Captured recording audio is also held in memory for same-account recovery across an offline access lock; it is not cached as a static asset.
+
+Frontend syntax, `scripts/check-mmae.mjs`, existing KPI/admission checks and Functions tests cover contract/type isolation, source integrity, merge ordering and silent recordings. Synthetic browser checks cover creation, dictation, pause/resume, navigation while recording, zoom/pan, shared review, correction retry, static caches and four-page printing. Deploy the existing `stroke-background` codebase before publishing the UI that sends MMAE jobs.
+
+
 ### Stroke Admission workflow (2026-11-27)
 
 User Home offers **Start New Code 7** and **New Stroke Admission**. The first opens the acute protocol; the second opens **Stroke admission and outcomes** for general admissions. Both create one record in the existing shared `workspaces/stroke/notes` collection. General admissions use `entryWorkflow: 'stroke-admission'`; internal `noteType: 'code7'` stays compatible with the existing background worker, rules, reports and shared-record subscriptions. No clinical answers, treatment eligibility or reporting inclusion are defaulted by either creation action.

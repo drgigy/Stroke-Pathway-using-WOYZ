@@ -1,3 +1,4 @@
+import {mmaeSource,mmaeVersion,mmaeInstruction,mmaeResponseSchema,validateMmaeOutput,mmaeMergePlan} from './mmae-data.js';
 import { backgroundEnabled,configureBackgroundUpload,onBackgroundChange,setBackgroundAccess,prepareBackgroundRecording,uploadBackgroundRecording,backgroundSummary,retryBackgroundProcessing } from './background-upload.js';
 import { isReviewPage } from './page-mode.js';
 import { configureSharedKey, getDictationKey } from './shared-key.js';
@@ -211,11 +212,23 @@ async function finish() {
       if (session !== active) return;
       if (audio && !audio.size) { session = null; phase = 'idle'; message = 'No audio was captured. Please start dictation again.'; render(); return; }
       active.output = await transcribe(active, audio, timing);
+      if(active.kind==='mmae'&&active.output.noSpeech){lastUpload={id:active.id,caseId:active.caseId,confirmedAt:Date.now(),noSpeech:true};session=null;phase='uploaded';message='';render();return;}
       active.text = active.sourceEntry?.text || active.output.text;
     }
     if (session !== active || config.auth.currentUser?.uid !== active.uid) return;
     phase = 'saving'; render();
     saveStarted=performance.now();
+    if(active.kind==='mmae'){
+      const ref=doc(config.db,'workspaces','stroke','notes',active.caseId);
+      const entry=await runTransaction(config.db,async tx=>{
+        const snap=await tx.get(ref);if(!snap.exists()||snap.data().noteType!=='mmae'||snap.data().deleted)throw new Error('case-unavailable');
+        if(session!==active||config.auth.currentUser?.uid!==active.uid)throw new Error('access-changed');
+        const prior=snap.data().mmaeEntries?.[active.id];if(prior){if(prior.source!==mmaeSource||prior.version!==mmaeVersion||prior.createdBy!==active.uid||prior.recordedAt!==active.recordedAt||prior.text!==active.text)throw new Error('dictation-entry-conflict');return prior;}
+        const stamp=serverTimestamp(),job={id:active.id,createdBy:active.uid,recordedAt:active.recordedAt,createdAt:{seconds:Math.floor(Date.parse(active.recordedAt)/1000)},baseline:active.mmaeBaseline||{}};
+        const plan=mmaeMergePlan(snap.data(),job,active.output,stamp);tx.update(ref,plan.patch);return plan.patch['mmaeEntries.'+active.id];
+      });
+      if(session!==active)return;session=null;phase='saved';message='Dictation saved.';active.onSaved?.(active.id,entry);render();return;
+    }
     const entry = { text:active.text, fields:active.output.fields, ...(active.kind === 'kpi' ? {source:kpiSource,version:kpiSchemaVersion,sectionId:active.sectionId,sectionTitle:active.title,...(active.referencePageNumber?{referencePageNumber:active.referencePageNumber}:{}),kind:'dictation',warnings:active.output.warnings||[]} : {fieldSource:protocolFieldSource,fieldVersion:protocolFieldVersion,pageNumber:active.pageNumber,pageTitle:active.title}), recordedAt:active.recordedAt, createdBy:active.uid, createdAt:serverTimestamp(), reviewStatus:'unreviewed' };
     const prefix = active.kind === 'kpi' ? `kpiEntries.${active.id}` : `protocolDictations.page${active.pageNumber}.${active.id}`;
     let savedEntry = active.sourceEntry ? { ...active.sourceEntry, fields: entry.fields, fieldSource: protocolFieldSource, fieldVersion: protocolFieldVersion } : entry;
@@ -286,6 +299,15 @@ async function transcribe(active, audio, timing) {
   const [key,audioData]=await Promise.all([measured(timing,'keyMs',()=>getDictationKey()),measured(timing,'encodingMs',()=>audio?base64(audio):null)]);
   if (!key) throw new Error('missing-key');
   active.abort.signal.throwIfAborted();
+  if(active.kind==='mmae'){
+    const payload={systemInstruction:{parts:[{text:mmaeInstruction(active.recordedAt)}]},contents:[{role:'user',parts:[{text:'Map explicitly dictated facts across the fixed MMAE case.'},active.sourceEntry?{text:active.sourceEntry.text}:{inlineData:{mimeType:audio.type.split(';')[0],data:audioData}}]}],generationConfig:{temperature:0,maxOutputTokens:16384,responseMimeType:'application/json',responseSchema:mmaeResponseSchema()}};
+    const body=JSON.stringify(payload);timing.requestBytes=new TextEncoder().encode(body).length;
+    for(const model of ['gemini-2.5-flash','gemini-flash-latest']){
+      const response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body,signal:AbortSignal.any([active.abort.signal,AbortSignal.timeout(180000)])});
+      if(!response.ok){if([404,408,429,500,502,503,504].includes(response.status)&&model==='gemini-2.5-flash')continue;throw new Error('transcription-request-failed');}
+      const result=await response.json();if(result.candidates?.[0]?.finishReason!=='STOP')throw new Error('incomplete-output');return validateMmaeOutput(JSON.parse(result.candidates[0].content.parts.filter(p=>!p.thought).map(p=>p.text||'').join('')));
+    }throw new Error('transcription-request-failed');
+  }
   const reference = active.kind === 'kpi' ? 'Structured NABH stroke KPI data capture. The contract below is the complete list of permitted fields.' : protocolReferences[active.pageNumber - 1];
   if (!reference) throw new Error('page-reference-unavailable');
   const payload = {
