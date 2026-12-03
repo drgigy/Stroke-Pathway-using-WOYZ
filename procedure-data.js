@@ -1,7 +1,7 @@
 import {procedureSchemas} from './procedure-schemas.js';
 import {compareEntries} from './entry-order.js';
 import {mmaeSchema,mmaeSource,mmaeVersion,mmaeValues,mmaeCurrentFields,captureMmaeBaseline,validateMmaeFields,mmaeResponseSchema,validateMmaeOutput,mmaeInstruction,mmaeMergePlan} from './mmae-data.js';
-export const procedureDefinitions=Object.values(procedureSchemas).map(schema=>({type:schema.type,title:schema.title,button:'Start '+schema.title+' case'}));
+export const procedureDefinitions=Object.values(procedureSchemas).map(schema=>({type:schema.type,title:schema.title,button:schema.title+' case'}));
 const adapters=new Map([['mmae',{type:'mmae',title:'MMAE',schema:mmaeSchema,source:mmaeSource,version:mmaeVersion,entriesKey:'mmaeEntries',values:mmaeValues,current:mmaeCurrentFields,capture:captureMmaeBaseline,validateFields:validateMmaeFields,responseSchema:mmaeResponseSchema,validateOutput:validateMmaeOutput,instruction:mmaeInstruction,merge:mmaeMergePlan}]]);
 for(const schema of Object.values(procedureSchemas)){
  const definitions=new Map(schema.fields.map(f=>[f.id,f])),type=schema.type,entriesKey='procedureEntries',mode='server-procedure-v1';
