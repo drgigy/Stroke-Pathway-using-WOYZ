@@ -145,3 +145,26 @@ export async function saveKpiMonthly(month, fields, previous) {
     return { id: pending.id, entry };
   } catch (error) { throw withOperation(error, pending); }
 }
+
+// Supporting clarification shares the existing non-KPI narrative field, including
+// its manual-edit ordering and background merge protection. It is never KPI evidence.
+export async function saveSupportingNote(caseId, fields, previous) {
+  const context=session(), value=fields?.other_details;
+  if(typeof caseId!=='string'||!caseId||caseId.length>1500||caseId.includes('/')||['.','..'].includes(caseId)||typeof value!=='string'||value.length>12000||Object.keys(fields).length!==1)throw new Error('invalid-supporting-note');
+  let pending;
+  if(previous){
+    const e=previous.entry;
+    if(previous.caseId!==caseId||!/^edit_[a-f0-9]{32}$/i.test(previous.id||'')||e?.createdBy!==context.uid||e?.fieldSource!==protocolFieldSource||e?.fieldVersion!==protocolFieldVersion||e?.kind!=='manual-edit'||e?.pageNumber!==1||e?.text!=='Supporting detail correction'||!e?.createdAt||!Number.isFinite(Date.parse(e.recordedAt))||!sameFields(e.fields,fields))throw new Error('invalid-supporting-retry');
+    pending=previous;
+  }else pending={caseId,id:'edit_'+crypto.randomUUID().replaceAll('-',''),entry:{kind:'manual-edit',text:'Supporting detail correction',fields:{other_details:value},pageNumber:1,pageTitle:'Stroke Protocol Form',fieldSource:protocolFieldSource,fieldVersion:protocolFieldVersion,createdBy:context.uid,createdAt:serverTimestamp(),recordedAt:new Date().toISOString()}};
+  try{
+    checkUser(context);const ref=doc(context.db,'workspaces','stroke','notes',caseId);
+    const entry=await runTransaction(context.db,async tx=>{
+      checkUser(context);const snapshot=await tx.get(ref);checkUser(context);
+      if(!snapshot.exists()||snapshot.data().deleted||snapshot.data().noteType!=='code7')throw new Error('kpi-case-unavailable');
+      const prior=snapshot.data().protocolDictations?.page1?.[pending.id];
+      if(prior){if(prior.createdBy!==context.uid||prior.fieldSource!==protocolFieldSource||prior.fieldVersion!==protocolFieldVersion||prior.kind!=='manual-edit'||prior.pageNumber!==1||prior.text!==pending.entry.text||prior.recordedAt!==pending.entry.recordedAt||!sameFields(prior.fields,fields))throw new Error('kpi-entry-conflict');return prior;}
+      tx.update(ref,{['protocolDictations.page1.'+pending.id]:pending.entry,updatedBy:context.uid,updatedAt:serverTimestamp()});return pending.entry;
+    });return {id:pending.id,entry};
+  }catch(error){throw withOperation(error,pending);}
+}

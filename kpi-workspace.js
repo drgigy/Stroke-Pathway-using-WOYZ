@@ -1,21 +1,24 @@
-import {strokeAdmissionSections,strokeAdmissionValues,strokeAdmissionFieldVisible,strokeAdmissionClinicalFacts} from './stroke-admission.js';
-import {kpiParameterGuide,kpiSupportingGuide,kpiLaterFieldVisible} from './kpi-parameter-guide.js';
+import { createSupplementSheet } from './supplement-view.js';
+import { mountProtocolZoom } from './protocol-zoom.js';
+import { currentFieldValues } from './protocol-field-output.js';
+import {strokeAdmissionValues,strokeAdmissionFieldVisible} from './stroke-admission.js';
+import {kpiLaterFieldVisible} from './kpi-parameter-guide.js';
 import { kpiCalculationProfile, kpiDefinitions } from './kpi-policy.js';
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-auth.js';
 import { isReviewPage } from './page-mode.js';
 import { kpiSections, kpiFields, hospitalFields, kpiSource, kpiSchemaVersion } from './kpi-schema.js';
 import { currentKpiValues, currentMonthlyValues, isKpiReportingCase, resolveKpiValues } from './kpi-data.js';
 import { calculateKpis } from './kpi-calculations.js';
-import { configureKpiStore, saveKpiEdit, saveKpiMonthly } from './kpi-store.js';
+import { configureKpiStore, saveKpiEdit, saveKpiMonthly, saveSupportingNote } from './kpi-store.js';
 import { mountProtocolDictationControls, setProtocolDictationContext, protocolDictationBusy, onProtocolDictationChange, cancelProtocolDictation, parkProtocolDictation, restoreProtocolDictation } from './protocol-dictation.js';
 import { protocolFormEditingBusy, configureProtocolFormEditing, onProtocolFormEditChange, parkProtocolFormEditing, restoreProtocolFormEditing } from './protocol-form-editor.js';
 import { showProtocolCase as showArchive, hideProtocolViewer as hideArchive, toggleProtocolPages } from './protocol-viewer.js';
 
 const caseSections=kpiSections.filter(section=>section.id!=='kpiResults');
-const reportFields=new Set(['includeInReporting',...kpiDefinitions.flatMap(item=>item.parameters).filter(id=>!id.startsWith('monthlyInputs.'))]);
-for(let prior=-1;prior!==reportFields.size;){prior=reportFields.size;for(const field of kpiFields.filter(item=>reportFields.has(item.id)))for(const condition of [...(field.showIf?(Array.isArray(field.showIf)?field.showIf:[field.showIf]):[]),...(field.showIfAny||[])])if(condition.field!=='admitted')reportFields.add(condition.field);}
-const parameterFields=[...new Map(caseSections.flatMap(item=>item.fields).filter(field=>reportFields.has(field.id)).map(field=>[field.id,field])).values()];
 const fieldSection=id=>caseSections.find(item=>item.fields.some(field=>field.id===id))?.id||kpiSections[section].id;
+const supportingField={id:'missingDetails',label:'Only clarify missing or ambiguous pathway facts',type:'text'};
+let disposeSupplementZoom;
+function clearSupplementZoom(){disposeSupplementZoom?.();disposeSupplementZoom=null;}
 let standalone=false, parameterHome=false, admission=false, caseTabs;
 export const kpiWorkspaceBusy=()=>busy();
 let configured=false, target=null, caseId=null, caseData={}, section=0, allData=new Map(), archive=false, active=false;
@@ -41,7 +44,7 @@ function discardRecovery(){parked?.voice?.active?.abort?.abort();parked=null;rec
 function parkOfflineInput(){
  if(parked||!active||!busy()||!storeConfig.auth.currentUser)return;
  const pending=[...(runningJob?[runningJob]:[]),...(failed?[failed]:[]),...jobs];
- for(const [key,value]of dirty){if(pending.some(job=>job.key===key&&job.token===value))continue;const monthly=key.startsWith('monthly:'),id=key.replace(/^monthly:/,''),field=(monthly?hospitalFields:kpiFields).find(f=>f.id===id);if(!field)continue;pending.push({caseId,sectionId:fieldSection(id),month:reportMonth,fields:{[id]:field.type==='datetime'&&value?value+(value.length===16?':00':'')+'+05:30':value},key,token:value,monthly});}
+ for(const [key,value]of dirty){if(pending.some(job=>job.key===key&&job.token===value))continue;const monthly=key.startsWith('monthly:'),id=key.replace(/^monthly:/,''),field=(monthly?hospitalFields:[...kpiFields,supportingField]).find(f=>f.id===id);if(!field)continue;pending.push({caseId,sectionId:fieldSection(id),month:reportMonth,supporting:id==='missingDetails',fields:{[id==='missingDetails'?'other_details':id]:field.type==='datetime'&&value?value+(value.length===16?':00':'')+'+05:30':value},key,token:value,monthly});}
  parked={uid:storeConfig.auth.currentUser.uid,caseId,section,archive,parameterHome,admission,month:reportMonth,jobs:pending,editor:parkProtocolFormEditing(),voice:parkProtocolDictation(),settling:runningTask};
  if(!recoveryButton){recoveryButton=el('button','kpi-recovery','Recover pending input');recoveryButton.type='button';recoveryButton.disabled=true;recoveryButton.addEventListener('click',recoverOfflineInput);document.querySelector('.main-topbar').parentElement.append(recoveryButton);}
 }
@@ -104,6 +107,7 @@ function fieldRow(field,monthly=false){
  const label=el('span','kpi-field-label',field.label);wrap.append(label);
  let control;
  if(field.type==='choice'){control=el('select');for(const value of ['',...(field.choices||[])]){const option=el('option','',value||(field.choices.length===2&&field.choices.includes('Yes')?'Not yet known':'Not recorded'));option.value=value;control.append(option);}}
+ else if(field.id==='missingDetails'){control=el('textarea');control.maxLength=12000;}
  else{control=el('input');control.type=field.type==='datetime'?'datetime-local':field.type==='date'?'date':field.type==='number'?'number':'text';if(control.type==='number'){control.min='0';control.step='1';}if(field.type==='datetime')control.step='1';if(field.id==='uhid')control.inputMode='text';}
  const editable=isReviewPage||(!monthly&&parameterHome&&!standalone),binary=field.type==='choice'&&field.choices.length===2&&field.choices.includes('Yes');
  control.dataset.kpiField=field.id;control.autocomplete='off';control.setAttribute('aria-label',field.label);control.disabled=!editable;wrap.append(control);
@@ -119,7 +123,7 @@ function fieldRow(field,monthly=false){
  const commit=()=>{
   let value=control.value;if(field.type==='datetime'&&value)value+=(value.length===16?':00':'')+'+05:30';
   // Capture the case and month now; retries never follow a later selection.
-  const job={caseId,sectionId:fieldSection(field.id),month:reportMonth,fields:{[field.id]:value},key,token:control.value,monthly};
+  const job={caseId,sectionId:fieldSection(field.id),month:reportMonth,supporting:field.id==='missingDetails',fields:{[field.id==='missingDetails'?'other_details':field.id]:value},key,token:control.value,monthly};
   dirty.set(key,control.value);if(failed?.key===key)failed=null;jobs=jobs.filter(pending=>pending.key!==key);jobs.push(job);localSaved=false;flush();
  };
  control.addEventListener('change',commit);
@@ -129,11 +133,12 @@ function fieldRow(field,monthly=false){
 async function flush(){
  if(saveBusy||failed||!jobs.length)return;saveBusy=true;const generation=epoch;updateStatus();
  while(jobs.length&&generation===epoch){const job=jobs.shift();try{
-  runningJob=job;runningTask=job.monthly?saveKpiMonthly(job.month,job.fields,job.operation):saveKpiEdit(job.caseId,job.fields,job.sectionId,job.operation);
+  runningJob=job;runningTask=job.supporting?saveSupportingNote(job.caseId,job.fields,job.operation):job.monthly?saveKpiMonthly(job.month,job.fields,job.operation):saveKpiEdit(job.caseId,job.fields,job.sectionId,job.operation);
   const saved=await runningTask;job.operation={...(job.monthly?{month:job.month}:{caseId:job.caseId}),...saved};
   if(generation!==epoch)return;
   if(dirty.get(job.key)===job.token)dirty.delete(job.key);
   if(job.monthly){const id='kpi-month-'+job.month,data=allData.get(id)||{noteType:'kpi-monthly'};data.kpiMonthlyEntries={...data.kpiMonthlyEntries,[saved.id]:saved.entry};allData.set(id,data);}
+  else if(job.supporting){caseData={...caseData,protocolDictations:{...caseData.protocolDictations,page1:{...caseData.protocolDictations?.page1,[saved.id]:saved.entry}}};allData.set(job.caseId,caseData);}
   else{caseData={...caseData,kpiEntries:{...caseData.kpiEntries,[saved.id]:saved.entry}};allData.set(job.caseId,caseData);}
   localSaved=true;refresh();
  }catch(error){job.operation=error.operation;if(generation!==epoch)return;failed=job;break;}finally{if(runningJob===job){runningJob=null;runningTask=null;}}}
@@ -150,7 +155,7 @@ function formOptions(dictations){
 }
 function switchCaseMode(form){
  if(!active||standalone||busy())return;cancelProtocolDictation();picker.hidden=true;admission=form==='admission';archive=form===true;
- if(archive){target.classList.remove('kpi-scroll');showArchive(target,caseId,formOptions(caseData.protocolDictations));}
+ if(archive){clearSupplementZoom();target.classList.remove('kpi-scroll');showArchive(target,caseId,formOptions(caseData.protocolDictations));}
  else{hideArchive();parameterHome=true;build();}updateNavigation();
 }
 function appendCaseFormHeader(){
@@ -159,35 +164,13 @@ function appendCaseFormHeader(){
   const status=el('div','protocol-edit-status'),text=el('span'),retry=el('button','','Retry save');text.setAttribute('role','status');retry.type='button';retry.hidden=true;retry.addEventListener('click',()=>{if(failed){jobs.unshift(failed);failed=null;flush();}});status.append(text,retry);head.append(status);statusNodes=statusNodes.filter(node=>node.isConnected);statusNodes.push(status);
  root.append(head);
 }
-function buildAdmissionForm(){
- root.classList.add('stroke-admission-form');appendCaseFormHeader();
- root.append(el('h1','stroke-admission-title','Stroke admission and outcomes'));
- root.append(el('p','stroke-admission-summary','Matching Stroke Pathway details appear automatically. Complete or update the remaining information in this shared case.'));
- for(const group of strokeAdmissionSections){
-  const block=el('section','stroke-admission-section');block.dataset.admissionSection=group.id;block.append(el('h2','',group.title));
-  const grid=el('div','kpi-fields');for(const id of group.fields)grid.append(fieldRow(kpiFields.find(field=>field.id===id)));block.append(grid);root.append(block);
- }
- const facts=el('details','stroke-admission-facts');facts.append(el('summary','','Additional details from Stroke Pathway'),el('dl'));root.append(facts);
- root.append(el('p','stroke-admission-reporting-note','Confirm diagnosis and reporting inclusion. Blank findings and unfinished follow-up remain unknown; monthly hospital totals are recorded separately.'));
- target.replaceChildren(root);updateNavigation();setVoiceContext();refresh();
-}
-function buildParameterMenu(){
- root.classList.add('kpi-continuous','kpi-one-page');
- appendCaseFormHeader();
- const tools=el('div','kpi-guide-tools'),reused=el('p','kpi-reuse-summary');tools.append(reused);
- const toggle=el('button','kpi-show-captured','Show captured');toggle.type='button';toggle.setAttribute('aria-expanded','false');toggle.addEventListener('click',()=>{root.dataset.showCaptured=root.dataset.showCaptured==='true'?'false':'true';toggle.setAttribute('aria-expanded',root.dataset.showCaptured);toggle.textContent=root.dataset.showCaptured==='true'?'Hide captured':'Show captured';refresh();});tools.append(toggle);root.append(tools);
- const readiness=el('details','kpi-readiness');readiness.append(el('summary'),el('ul'));root.append(readiness);
- const list=el('div','kpi-guide');list.setAttribute('aria-label','KPI parameters');
- [...kpiParameterGuide,kpiSupportingGuide].forEach((group,index)=>{
-  const block=el('details','kpi-parameter-group');block.dataset.guideGroup=group.id;
-  const summary=el('summary'),number=el('span','kpi-guide-number',index<9?String(index+1):'+'),content=el('span','kpi-guide-content');content.append(el('strong','',group.title),el('span','kpi-guide-cue',group.cue),el('span','kpi-guide-state'));summary.append(number,content);block.append(summary);
-  const grid=el('div','kpi-fields');
-  for(const id of group.fields){const field=parameterFields.find(item=>item.id===id);if(field)grid.append(fieldRow(field));}
-  if(group.id==='complications'&&isReviewPage&&currentKpiValues(caseData).pressureUlcerInitialStage){const row=fieldRow(kpiFields.find(field=>field.id==='pressureUlcerInitialStage'));row.dataset.storedOptional='true';grid.append(row);}
-  if(group.monthly){const note=el('p','kpi-month-note','Hospital totals for '+reportMonth+' - quality team, once per month.');grid.append(note);for(const field of hospitalFields)grid.append(fieldRow(field,true));}
-  block.append(grid);if(group.id==='supporting'){block.classList.add('kpi-supporting');readiness.append(block);}else list.append(block);
- });
- root.append(list);target.replaceChildren(root);updateNavigation();setVoiceContext();refresh();
+function buildAdmissionForm(){buildPaperForm('admission');}
+function buildParameterMenu(){buildPaperForm('parameters');}
+function buildPaperForm(kind){
+ root.classList.add('kpi-paper-workspace',kind==='admission'?'stroke-admission-form':'kpi-continuous');appendCaseFormHeader();
+ const sheet=createSupplementSheet(kind,item=>fieldRow(item.id==='missingDetails'?supportingField:kpiFields.find(field=>field.id===item.id)));
+ root.append(sheet);target.replaceChildren(root);target.classList.add('protocol-scroll');
+ disposeSupplementZoom=mountProtocolZoom(target,sheet);updateNavigation();setVoiceContext();refresh();
 }
 function setVoiceContext(){if(isReviewPage||standalone)return;const currentId=caseId;setProtocolDictationContext({kind:'kpi',caseId,pageNumber:section+1,sectionId:parameterHome?'kpiResults':kpiSections[section].id,title:admission?'Stroke admission and outcomes':parameterHome?'KPI parameters':kpiSections[section].title,fieldDefinitions:parameterHome||section===5?kpiFields:kpiSections[section].fields,onSaved(id,entry){if(caseId!==currentId)return;caseData={...caseData,kpiEntries:{...caseData.kpiEntries,[id]:entry}};allData.set(caseId,caseData);refresh();}});}
 function reviewSources(){
@@ -198,6 +181,7 @@ function reviewSources(){
  dialog.addEventListener('close',()=>dialog.remove(),{once:true});document.body.append(dialog);dialog.showModal();
 }
 function build(){
+ clearSupplementZoom();
  target.classList.remove('protocol-scroll');target.classList.add('kpi-scroll');target.scrollTop=0;target.scrollLeft=0;
  root=el('section','kpi-workspace');root.dataset.kpiSection=admission?'admission':parameterHome?'parameters':kpiSections[section].id;
  if(parameterHome&&!standalone){if(admission)buildAdmissionForm();else buildParameterMenu();return;}
@@ -216,39 +200,22 @@ function refresh(){
  const identityNode=root.querySelector('.kpi-case-identity');if(identityNode)identityNode.textContent=standalone?'Cases marked for KPI reporting':identity||'New shared case';
  let shown=0;
  for(const wrap of root.querySelectorAll('.kpi-field')){
-  const monthly=wrap.dataset.monthly==='true',defs=monthly?hospitalFields:kpiFields,field=defs.find(f=>f.id===wrap.dataset.field),control=wrap.querySelector('[data-kpi-field]'),read=wrap.querySelector('.kpi-read-value');
-  const source=monthly?currentMonthlyValues(allData.get('kpi-month-'+reportMonth)||{}):values;
-  wrap.hidden=!monthly&&((parameterHome&&!admission&&reuse.covered.has(field.id)&&root.dataset.showCaptured!=='true')||!(admission?strokeAdmissionFieldVisible(field,values):parameterHome?kpiLaterFieldVisible(field,values,{review:isReviewPage}):visible(field,values)));if(wrap.dataset.storedOptional==='true')wrap.hidden=root.dataset.showCaptured!=='true';if(!wrap.hidden)shown++;
+  const monthly=wrap.dataset.monthly==='true',defs=monthly?hospitalFields:[...kpiFields,supportingField],field=defs.find(f=>f.id===wrap.dataset.field),control=wrap.querySelector('[data-kpi-field]'),read=wrap.querySelector('.kpi-read-value');
+  const source=monthly?currentMonthlyValues(allData.get('kpi-month-'+reportMonth)||{}):field.id==='missingDetails'?Object.fromEntries(Object.entries(currentFieldValues(caseData.protocolDictations?.page1,1)).filter(([id])=>id==='other_details').map(([,fact])=>['missingDetails',fact.value])):values;
+  wrap.hidden=!root.classList.contains('kpi-paper-workspace')&&!monthly&&((parameterHome&&!admission&&reuse.covered.has(field.id)&&root.dataset.showCaptured!=='true')||!(admission?strokeAdmissionFieldVisible(field,values):parameterHome?kpiLaterFieldVisible(field,values,{review:isReviewPage}):visible(field,values)));if(wrap.dataset.storedOptional==='true')wrap.hidden=root.dataset.showCaptured!=='true';if(!wrap.hidden)shown++;
   control.disabled=!(isReviewPage||(!monthly&&parameterHome&&!standalone))||!!parked;
   const key=(monthly?'monthly:':'')+field.id,value=source[field.id]??'';
   let note=wrap.querySelector('.kpi-field-reuse');const fact=parameterHome&&reuse.form[field.id],issue=parameterHome&&reuse.issues[field.id];
   if(fact||issue){if(!note){note=el('span','kpi-field-reuse');wrap.append(note);}note.textContent=issue?(issue+' Saved form value: '+(fact?.raw||'blank')):'Already captured in Stroke pathway.';}else note?.remove();
   if(!dirty.has(key)&&document.activeElement!==control)control.value=field.type==='datetime'?localDateTime(value):value;
   read.textContent=value===''?'Not recorded':field.type==='datetime'?humanDate(value):value;read.classList.toggle('kpi-pending',value==='');
-  for(const choice of wrap.querySelectorAll('[data-kpi-choice]')){choice.setAttribute('aria-pressed',String(choice.dataset.kpiChoice===value));choice.disabled=control.disabled;}
+  control.dataset.filled=String(control.value!=='');
+  const selected=dirty.has(key)?control.value:Object.hasOwn(source,field.id)?value:undefined;
+  for(const choice of wrap.querySelectorAll('[data-kpi-choice]')){choice.setAttribute('aria-pressed',String(choice.dataset.kpiChoice===selected));choice.disabled=control.disabled;}
 
  }
  let warnings=root.querySelector('.kpi-warnings');const uncertain=Object.values(caseData.kpiEntries||{}).filter(entry=>(parameterHome||entry.sectionId===kpiSections[section].id)&&entry.warnings?.length).flatMap(entry=>entry.warnings);if(uncertain.length){if(!warnings){warnings=el('details','kpi-warnings');root.querySelector('.kpi-section-head').after(warnings);}warnings.replaceChildren(el('summary','','Dictated details needing clarification'));const list=el('ul');for(const message of uncertain)list.append(el('li','',message));warnings.append(list);}else warnings?.remove();
  const empty=root.querySelector('.kpi-empty-section');if(empty)empty.hidden=shown>0;
- if(parameterHome&&!admission){
-  const reusedCount=parameterFields.filter(field=>reuse.covered.has(field.id)).length;
-  root.querySelector('.kpi-reuse-summary').textContent=`${reusedCount} reused from Stroke pathway.`;
-  root.querySelector('.kpi-show-captured').hidden=reusedCount===0&&!root.querySelector('[data-stored-optional]');
-  const monthly=currentMonthlyValues(allData.get('kpi-month-'+reportMonth)||{}),results=calculateKpis([values],monthly),pending=results.filter(item=>item.status==='pending'),resolved=results.filter(item=>['complete','not-applicable'].includes(item.status));
-  for(const group of root.querySelectorAll('.kpi-parameter-group')){
-   const relevant=[...group.querySelectorAll('.kpi-field')].filter(row=>!row.hidden),missing=relevant.filter(row=>{const id=row.dataset.field,source=row.dataset.monthly==='true'?monthly:values;return source[id]===undefined||source[id]==='';}).length;
-   if(group.dataset.guideGroup==='supporting')group.hidden=!relevant.length;
-   group.querySelector('.kpi-guide-state').textContent=missing?`${missing} not recorded`:relevant.length?'Recorded':'Already captured / not applicable';
-  }
-  const ready=root.querySelector('.kpi-readiness');ready.querySelector('summary').textContent=`24 KPI checks: ${resolved.length} resolved, ${pending.length} pending`;
-  const list=ready.querySelector('ul');list.replaceChildren();
-  if(values.includeInReporting!=='Yes')list.append(el('li','','Confirm inclusion in KPI reporting before this case enters the shared report.'));
-  for(const item of pending){const labels=[...new Set(item.missing.map(id=>describeMissing(id,[values])))];list.append(el('li','',`KPI ${item.no}: ${labels.join('; ')}`));}
-  if(!pending.length)list.append(el('li','','Applicable case data is complete for these checks. Indicators without an eligible case are not applicable; shared results use the reporting-month cohort.'));
- }
- if(admission){
-  const facts=strokeAdmissionClinicalFacts(caseData),box=root.querySelector('.stroke-admission-facts');box.hidden=!facts.length;const list=box.querySelector('dl');list.replaceChildren();for(const fact of facts)list.append(el('dt','',fact.label),el('dd','',fact.value));
- }
  if(standalone&&section===5)refreshReport();
  for(const b of root.querySelectorAll('.kpi-section-foot button'))b.disabled=busy()||(b.textContent==='Previous section'?section===0:section>=caseSections.length-1);
  updateNavigation();
@@ -284,8 +251,8 @@ export function showProtocolCase(container,id,options={}){
  const opening=!active||caseId!==id||standalone;standalone=false;
  caseId=id;target=container;caseData=options.data||allData.get(id)||{};allData.set(id,caseData);active=true;
  if(opening){admission=caseData.entryWorkflow==='stroke-admission';archive=!admission;parameterHome=admission;section=0;reportMonth=indianMonth(currentKpiValues(caseData).admissionTime||currentKpiValues(caseData).arrivalTime)||caseData.visitDate?.slice(0,7)||indianMonth(new Date().toISOString());}
- if(archive){target.classList.remove('kpi-scroll');updateNavigation();showArchive(target,id,formOptions(caseData.protocolDictations));return;}
- if(opening||!root?.isConnected)build();else{target.classList.add('kpi-scroll');refresh();}updateStatus();
+ if(archive){clearSupplementZoom();target.classList.remove('kpi-scroll');updateNavigation();showArchive(target,id,formOptions(caseData.protocolDictations));return;}
+ if(opening||!root?.isConnected||(parameterHome&&!disposeSupplementZoom))build();else{target.classList.add('kpi-scroll');refresh();}updateStatus();
 }
 export function showKpiReport(container,{month}={}){
  if(busy())return;ensureToolbar();if(!isReviewPage)cancelProtocolDictation();hideArchive();archive=false;caseId=null;caseData={};target=container;active=true;
@@ -294,6 +261,6 @@ export function showKpiReport(container,{month}={}){
 }
 export function hideProtocolViewer({reset=false,clearRecords=false,allowRecovery=false,discardPending=false}={}){
  if(discardPending)discardRecovery();else if(reset&&clearRecords&&allowRecovery)parkOfflineInput();
- active=false;if(caseTabs)caseTabs.hidden=true;document.querySelector('.kpi-source-dialog')?.remove();hideArchive();archive=false;if(picker)picker.hidden=true;for(const {row}of rows)row.hidden=true;target?.classList.remove('kpi-scroll');
+ clearSupplementZoom();active=false;if(caseTabs)caseTabs.hidden=true;document.querySelector('.kpi-source-dialog')?.remove();hideArchive();archive=false;if(picker)picker.hidden=true;for(const {row}of rows)row.hidden=true;target?.classList.remove('kpi-scroll','protocol-scroll');
  if(reset){epoch++;cancelProtocolDictation();hideArchive({reset:true});if(clearRecords){allData.clear();cohortReady=false;}caseData={};caseId=null;root=null;dirty.clear();jobs=[];failed=null;saveBusy=false;localSaved=false;archive=false;standalone=false;admission=false;}
 }
