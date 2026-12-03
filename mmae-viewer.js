@@ -33,6 +33,7 @@ export function fitMmaeValues(root){for(const n of root.querySelectorAll('.mmae-
 function fit(node){node.style.fontSize='1.32cqw';let size=1.32;while((node.scrollHeight>node.clientHeight+1||node.scrollWidth>node.clientWidth+1)&&size>.45){size-=.06;node.style.fontSize=size+'cqw';}}
 export function renderMmaeSheet(parent,number,data,{print=false}={}){
  const view=getProforma(data.noteType||'mmae'),p=view.schema.pages[number-1],canvas=el('div','mmae-canvas');canvas.style.aspectRatio=p.width+'/'+p.height;const image=el('img','mmae-source');image.src=new URL(p.src,import.meta.url).href;image.alt=view.title+' proforma - '+p.title;image.width=Math.round(p.width);image.height=Math.round(p.height);canvas.append(image);
+ if(number===1){const title=view.type==='mmae'?'Middle meningeal artery embolization (MMAE)':view.type==='radial-angiography'?'Radial cerebral angiography (DSA)':view.title;canvas.append(el('h2','proforma-first-page-title',title));}
  const values=view.values(data);
  for(const field of view.schema.fields){
   for(const place of field.placements.filter(p=>p.page===number)){
