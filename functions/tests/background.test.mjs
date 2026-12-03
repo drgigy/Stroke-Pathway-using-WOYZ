@@ -157,3 +157,19 @@ test('MMAE Gemini request uses its own proforma contract and validates returned 
   const output=await transcribeCase({audio:Buffer.from('synthetic'),mimeType:'audio/mp4',recordedAt:'2026-12-02T09:00:00+05:30',key:'fake',formType:'mmae'});assert.equal(output.fields.name,'Fictional');assert.equal(output.pages,undefined);
  }finally{globalThis.fetch=original;}
 });
+
+for(const type of ['carotid-stenting','radial-angiography','mechanical-thrombectomy']){
+ test(type+' jobs pin the correct form, persist across pages and never modify stroke/MMAE data',async()=>{
+  const {getProforma}=await import('../shared/procedure-data.js');const form=getProforma(type),f=fixture(),id='procedureA';f.docs.set('workspaces/stroke/notes/'+id,{noteType:type});
+  const req=f.request('procedure_take',id);req.data.source=form.source;req.data.version=form.version;
+  const cross=form.schema.fields.filter(field=>field.placements.some(p=>p.page===2||p.page===3)).slice(0,2);
+  f.result(form.validateOutput({speechDetected:true,text:'Synthetic '+type,fields:[{id:'name',value:'Synthetic Procedure'},...cross.map(field=>({id:field.id,value:'Explicit synthetic detail'}))]}));
+  await assert.rejects(f.service.prepare(f.request('wrong',id)));await assert.rejects(f.service.prepare({...req,data:{...req.data,id:'wrong_case',caseId:'patientA'}}));
+  await f.service.prepare(req);await f.service.prepare(req);assert.equal(f.docs.get('workspaces/stroke/dictationJobs/procedure_take').formType,type);await f.upload('procedure_take');await f.service.process('procedure_take');await f.service.process('procedure_take');
+  const note=f.docs.get('workspaces/stroke/notes/'+id);assert.equal(form.values(note).name,'Synthetic Procedure');assert.equal(note.protocolDictations,undefined);assert.equal(note.kpiEntries,undefined);assert.equal(note.mmaeEntries,undefined);assert.equal(f.count(),1);assert.equal(f.files.size,0);
+ });
+ test(type+' sends only its own schema to Gemini',async()=>{
+  const {getProforma}=await import('../shared/procedure-data.js');const form=getProforma(type),original=globalThis.fetch;
+  try{globalThis.fetch=async(url,request)=>{const payload=JSON.parse(request.body);assert(payload.systemInstruction.parts[0].text.includes(form.title));assert.equal(payload.generationConfig.responseSchema.properties.fields.items.properties.id.enum.length,form.schema.fields.length);return {ok:true,json:async()=>({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({speechDetected:true,text:'Synthetic name only',fields:[{id:'name',value:'Synthetic'}]})}]}}]})};};const result=await transcribeCase({audio:Buffer.from('Synthetic'),mimeType:'audio/mp4',recordedAt:'2026-12-03T00:00:00Z',key:'synthetic',formType:type});assert.equal(result.fields.name,'Synthetic');}finally{globalThis.fetch=original;}
+ });
+}

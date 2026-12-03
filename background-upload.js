@@ -1,4 +1,4 @@
-import {mmaeSource,mmaeVersion} from './mmae-data.js';
+import {getProforma} from './procedure-data.js';
 import { backgroundConfig as settings } from './background-config.js';
 import { protocolFieldSource,protocolFieldVersion } from './protocol-fields.js';
 let options,accessUid=null,stopWatching=null,epoch=0,jobs=[],sdkPromise;
@@ -27,7 +27,7 @@ export function setBackgroundAccess(uid){
  }).catch(()=>{});
 }
 export async function prepareBackgroundRecording(active){
- const result=await call('prepareStrokeDictation',{id:active.id,caseId:active.caseId,recordedAt:active.recordedAt,source:active.kind==='mmae'?mmaeSource:protocolFieldSource,version:active.kind==='mmae'?mmaeVersion:protocolFieldVersion},active.uid);
+ const result=await call('prepareStrokeDictation',{id:active.id,caseId:active.caseId,recordedAt:active.recordedAt,source:getProforma(active.kind)?.source||protocolFieldSource,version:getProforma(active.kind)?.version||protocolFieldVersion},active.uid);
  if(result.path!==`stroke-dictation/${active.uid}/${active.id}/audio`)throw new Error('invalid-upload-path');
  active.uploadPath=result.path;
 }

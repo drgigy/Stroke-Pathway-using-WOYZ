@@ -1,5 +1,5 @@
+import {getProforma,procedureDefinitions,isProformaCase} from './procedure-data.js';
 import {configureMmae,showMmae,hideMmae,mmaeBusy,mmaeRecovery} from './mmae-viewer.js';
-import {mmaeValues,mmaeSchema} from './mmae-data.js';
 import {dashboardTimings,dashboardClock,dashboardInterval} from './dashboard-data.js';
 import { watchAccountLogout, logoutAccount } from './account-session.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.16.0/firebase-app.js';
@@ -31,11 +31,11 @@ const viewFilters={cases:{rangeMode:'all',ivtOnly:false,evtOnly:false,from:'',to
 let month=dateKey(new Date()).slice(0,7);
 const node=(tag,className,text)=>{const el=document.createElement(tag);if(className)el.className=className;if(text!==undefined)el.textContent=text;return el;};
 const button=(text,fn,className='review-action')=>{const el=node('button',className,text);el.type='button';el.addEventListener('click',fn);return el;};
-const record=doc=>({id:doc.id,...(doc.noteType==='mmae'?mmaeValues(doc):currentKpiValues(doc)),_data:doc});
-const records=()=>documents.filter(d=>['code7','mmae'].includes(d.noteType)&&!d.deleted).map(record).sort((a,b)=>stamp(b._data)-stamp(a._data));
+const record=doc=>({id:doc.id,...(isProformaCase(doc)?getProforma(doc.noteType).values(doc):currentKpiValues(doc)),_data:doc});
+const records=()=>documents.filter(d=>(d.noteType==='code7'||isProformaCase(d))&&!d.deleted).map(record).sort((a,b)=>stamp(b._data)-stamp(a._data));
 const stamp=d=>d.createdAt?.seconds?d.createdAt.seconds*1000:Date.parse(d.visitDate||'')||0;
 const episodeDate=r=>dateKey(r.admissionTime||r.arrivalTime)||r._data.visitDate||'';
-const fullName=r=>r.name||(r._data?.noteType==='mmae'?'MMAE draft':r._data?.entryWorkflow==='stroke-admission'?'Stroke admission draft':'Code 7 draft');
+const fullName=r=>r.name||(isProformaCase(r._data)?getProforma(r._data.noteType).title+' draft':r._data?.entryWorkflow==='stroke-admission'?'Stroke admission draft':'Code 7 draft');
 const meta=r=>[r.uhid?'UHID '+r.uhid:'',r.age?(/^\d+(?:\.\d+)?$/.test(r.age)?r.age+' years':r.age):'',episodeDate(r)].filter(Boolean).join(' · ');
 const dateTime=value=>{const d=new Date(value);return value&&Number.isFinite(d.getTime())?new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(d):'Not recorded';};
 const minutes=value=>value===null?'Pending':`${Number(value.toFixed(1))} min`;
@@ -66,13 +66,13 @@ function filters(){
 }
 function filtered(){return records().filter(r=>{const date=episodeDate(r);return (!query||[r.name,r.uhid,r.id].some(v=>String(v||'').toLowerCase().includes(query.toLowerCase())))&&(!ivtOnly||r.ivtGiven==='Yes')&&(!evtOnly||r.evtGiven==='Yes')&&(rangeMode==='all'||rangeMode==='month'&&date.slice(0,7)===dateKey(new Date()).slice(0,7)||rangeMode==='custom'&&(!from||date>=from)&&(!to||date<=to));});}
 function search(){const input=node('input','review-search');input.type='search';input.placeholder='Search patient name or UHID';input.setAttribute('aria-label','Search cases');input.value=query;input.addEventListener('input',()=>{query=input.value;const start=input.selectionStart;render();const next=screen.querySelector('.review-search');next.focus();next.setSelectionRange(start,start);});return input;}
-function card(r){const b=button('',()=>openCase(r.id),'review-case-card'),head=node('div','card-head'),identity=node('div');identity.append(node('h3','',fullName(r)),node('p','',meta(r)));head.append(identity,node('span','tag grey',r._data.noteType==='mmae'?'MMAE':!isKpiReportingCase(r._data)?(r.includeInReporting==='No'?'Excluded from KPI':'KPI inclusion pending'):r.diagnosis||'Diagnosis pending'));b.append(head);const count=(r._data.noteType==='mmae'?mmaeSchema.fields:kpiFields).filter(f=>r[f.id]!==undefined&&r[f.id]!=='').length;b.append(node('p','',`${count} recorded ${r._data.noteType==='mmae'?'MMAE':'KPI'} fields`));const progress=node('div','progress'),bar=node('i');bar.style.width=`${Math.min(100,count/(r._data.noteType==='mmae'?mmaeSchema.fields.length:kpiFields.length)*100)}%`;progress.append(bar);b.append(progress);return b;}
+function card(r){const b=button('',()=>openCase(r.id),'review-case-card'),head=node('div','card-head'),identity=node('div');identity.append(node('h3','',fullName(r)),node('p','',meta(r)));head.append(identity,node('span','tag grey',isProformaCase(r._data)?getProforma(r._data.noteType).title:!isKpiReportingCase(r._data)?(r.includeInReporting==='No'?'Excluded from KPI':'KPI inclusion pending'):r.diagnosis||'Diagnosis pending'));b.append(head);const count=(isProformaCase(r._data)?getProforma(r._data.noteType).schema.fields:kpiFields).filter(f=>r[f.id]!==undefined&&r[f.id]!=='').length;b.append(node('p','',`${count} recorded ${isProformaCase(r._data)?getProforma(r._data.noteType).title:'KPI'} fields`));const progress=node('div','progress'),bar=node('i');bar.style.width=`${Math.min(100,count/(isProformaCase(r._data)?getProforma(r._data.noteType).schema.fields.length:kpiFields.length)*100)}%`;progress.append(bar);b.append(progress);return b;}
 async function createCase(workflow='code7'){
  if(isReviewPage||!uid||creating||!canNavigate())return;
- if(!['code7','stroke-admission','mmae'].includes(workflow))return;
+ if(!['code7','stroke-admission','mmae',...procedureDefinitions.map(f=>f.type)].includes(workflow))return;
  const author=uid;
  if(pendingDraft&&pendingDraft.uid===author&&pendingDraft.workflow!==workflow)return;
- if(!pendingDraft||pendingDraft.uid!==author){const id='case_'+crypto.randomUUID().replaceAll('-','');pendingDraft={id,uid:author,workflow,data:{noteType:workflow==='mmae'?'mmae':'code7',entryWorkflow:workflow,kpiWorkflowVersion:1,heading:workflow==='mmae'?'MMAE draft':workflow==='stroke-admission'?'Stroke admission draft':'Code 7 draft',selectedMode:workflow==='mmae'?'MMAE':workflow==='stroke-admission'?'Stroke admission':'Code 7',transcription:'',patientData:{name:'',age:'',uhid:''},visitDate:dateKey(new Date()),visitType:workflow==='stroke-admission'?'IP':'OP',isDraft:true,everSaved:false,kind:'generated',createdBy:author,createdByName:accessDetails?.name||auth.currentUser?.email||'Approved user',createdAt:serverTimestamp(),updatedBy:author,updatedAt:serverTimestamp()}};}
+ if(!pendingDraft||pendingDraft.uid!==author){const id='case_'+crypto.randomUUID().replaceAll('-','');pendingDraft={id,uid:author,workflow,data:{noteType:getProforma(workflow)?workflow:'code7',entryWorkflow:workflow,kpiWorkflowVersion:1,heading:getProforma(workflow)?getProforma(workflow).title+' draft':workflow==='stroke-admission'?'Stroke admission draft':'Code 7 draft',selectedMode:getProforma(workflow)?getProforma(workflow).title:workflow==='stroke-admission'?'Stroke admission':'Code 7',transcription:'',patientData:{name:'',age:'',uhid:''},visitDate:dateKey(new Date()),visitType:workflow==='stroke-admission'?'IP':'OP',isDraft:true,everSaved:false,kind:'generated',createdBy:author,createdByName:accessDetails?.name||auth.currentUser?.email||'Approved user',createdAt:serverTimestamp(),updatedBy:author,updatedAt:serverTimestamp()}};}
  const operation=pendingDraft,current=generation;creating=true;render();
  try{
   const ref=doc(db,'workspaces','stroke','notes',operation.id);
@@ -85,8 +85,8 @@ async function createCase(workflow='code7'){
  finally{creating=false;if(uid===author&&current===generation)render();}
 }
 function home(){
- const recovery=mmaeRecovery();if(recovery?.uid===uid)screen.append(button('Recover pending MMAE input',()=>{selectedId=recovery.id;view='cases';hideProtocolViewer();render();},'primary-cta'));
- if(!isReviewPage){for(const [workflow,label]of [['code7','Start New Code 7'],['stroke-admission','New Stroke Admission'],['mmae','Start MMAE case']]){const retry=pendingDraft?.workflow===workflow,start=button(retry?'Retry '+(workflow==='code7'?'new Code 7':workflow==='mmae'?'MMAE case':'stroke admission'):label,()=>createCase(workflow),'primary-cta');if(workflow==='code7')start.dataset.startCode7='';else if(workflow==='mmae')start.dataset.startMmae='';else start.dataset.startAdmission='';start.disabled=creating||!!pendingDraft&&!retry;screen.append(start);}return;}
+ const recovery=mmaeRecovery();if(recovery?.uid===uid)screen.append(button('Recover pending '+(getProforma(documents.find(d=>d.id===recovery.id)?.noteType)?.title||'MMAE')+' input',()=>{selectedId=recovery.id;view='cases';hideProtocolViewer();render();},'primary-cta'));
+ if(!isReviewPage){for(const [workflow,label]of [['code7','Start New Code 7'],['stroke-admission','New Stroke Admission'],['mmae','Start MMAE case'],...procedureDefinitions.map(f=>[f.type,f.button])]){const retry=pendingDraft?.workflow===workflow,start=button(retry?'Retry '+(workflow==='code7'?'new Code 7':getProforma(workflow)?getProforma(workflow).title+' case':'stroke admission'):label,()=>createCase(workflow),'primary-cta');if(workflow==='code7')start.dataset.startCode7='';else if(getProforma(workflow))start.dataset.startProcedure=workflow;else start.dataset.startAdmission='';start.disabled=creating||!!pendingDraft&&!retry;screen.append(start);}return;}
  const all=records();
  if(all.length&&isReviewPage)screen.append(button('REVIEW LATEST CASE',()=>openCase(all[0].id),'primary-cta'));
  screen.append(title('Recent cases'));for(const r of all.slice(0,8))screen.append(card(r));if(!all.length)screen.append(empty('No shared cases have been recorded yet.'));
@@ -128,8 +128,8 @@ function refreshPrintAction(){const button=$('printProtocolBtn');if(button){butt
 async function printCase(){
  if(!isReviewPage||!selectedId||!uid||!canNavigate())return;
  const author=uid,id=selectedId,data=documents.find(d=>d.id===id);if(!data)return;
- const revision=JSON.stringify(data.noteType==='mmae'?data.mmaeEntries||{}:data.protocolDictations||{}),dictations=structuredClone(data.protocolDictations||{});printing=true;refreshPrintAction();
- try{await printFilledProtocol({dictations,...(data.noteType==='mmae'?{mmae:structuredClone(data)}:{}),isCurrent:()=>navigator.onLine&&uid===author&&selectedId===id&&shell.classList.contains('authenticated')&&!kpiWorkspaceBusy()&&!mmaeBusy()&&JSON.stringify(data.noteType==='mmae'?documents.find(d=>d.id===id)?.mmaeEntries||{}:documents.find(d=>d.id===id)?.protocolDictations||{})===revision});}
+ const revision=JSON.stringify(isProformaCase(data)?data[getProforma(data.noteType).entriesKey]||{}:data.protocolDictations||{}),dictations=structuredClone(data.protocolDictations||{});printing=true;refreshPrintAction();
+ try{await printFilledProtocol({dictations,...(isProformaCase(data)?{mmae:structuredClone(data)}:{}),isCurrent:()=>navigator.onLine&&uid===author&&selectedId===id&&shell.classList.contains('authenticated')&&!kpiWorkspaceBusy()&&!mmaeBusy()&&JSON.stringify(isProformaCase(data)?documents.find(d=>d.id===id)?.[getProforma(data.noteType).entriesKey]||{}:documents.find(d=>d.id===id)?.protocolDictations||{})===revision});}
  catch(error){message(error.message==='print-case-changed'?'The case changed while preparing print. Please try again.':'Could not prepare the filled form for printing. Check your connection and try again.');}
  finally{printing=false;refreshPrintAction();clearBusyMessage();}
 }
@@ -145,7 +145,7 @@ function render(){
  if(!uid)return;document.body.classList.toggle('user-case-open',!isReviewPage&&!!selectedId);if(!isReviewPage)setDictationPanelCase(selectedId);if($('adminCaseActions'))$('adminCaseActions').hidden=!selectedId;refreshPrintAction();if($('dictationTopbar'))$('dictationTopbar').hidden=!selectedId;const reviewing=!!selectedId||view==='kpi';shell.classList.toggle('dashboard-wide',view==='dashboard');const installs=$('installControls');if(installs)installs.hidden=view!=='more'||!!selectedId;panel.classList.toggle('standalone-report',view==='kpi'&&!selectedId);screen.hidden=reviewing;panel.hidden=!reviewing;recoveryNotice();
  for(const b of shell.querySelectorAll('[data-view]')){b.classList.toggle('active',b.dataset.view===view);b.setAttribute('aria-current',b.dataset.view===view?'page':'false');}
  $('viewTitle').textContent=selectedId?(isReviewPage?'Case review':'Case dictation'):({home:'Home',cases:'Cases',dashboard:'Dashboard',kpi:'NABH KPI Analysis',analysis:'Analysis',more:'More'})[view];$('viewSubtitle').textContent=selectedId?'Shared patient record':isReviewPage?'Shared case review':'Shared case workspace';
- if(reviewing){if(selectedId){const r=records().find(r=>r.id===selectedId);if(!r){selectedId=null;hideProtocolViewer({reset:true});render();return;}if(r._data.noteType==='mmae'){hideProtocolViewer();showMmae(scroller,r.id,r._data);}else{hideMmae();showProtocolCase(scroller,r.id,{data:r._data});}}else{showKpiReport(scroller,{month});}fitReviewPanel();return;}
+ if(reviewing){if(selectedId){const r=records().find(r=>r.id===selectedId);if(!r){selectedId=null;hideProtocolViewer({reset:true});render();return;}if(isProformaCase(r._data)){hideProtocolViewer();showMmae(scroller,r.id,r._data);}else{hideMmae();showProtocolCase(scroller,r.id,{data:r._data});}}else{showKpiReport(scroller,{month});}fitReviewPanel();return;}
  hideMmae();hideProtocolViewer();screen.replaceChildren();({home,cases,dashboard,analysis:analyses,more})[view]?.();
 }
 for(const b of shell.querySelectorAll('[data-view]'))b.addEventListener('click',()=>navigate(b.dataset.view));

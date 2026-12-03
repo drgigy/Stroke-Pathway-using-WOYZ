@@ -1,4 +1,4 @@
-import {mmaeSchema} from './mmae-data.js';
+import {getProforma} from './procedure-data.js';
 import {renderMmaeSheet,fitMmaeValues} from './mmae-viewer.js';
 import { isReviewPage } from './page-mode.js';
 import { protocolPages } from './protocol-pages.js';
@@ -36,7 +36,7 @@ export async function printFilledProtocol({dictations={},mmae=null,isCurrent=()=
  const root=document.createElement('main');root.id='protocolPrintRoot';root.setAttribute('aria-hidden','true');prepared=root;document.body.append(root);
  try{
   const images=[],sheets=[];
-  for(const page of mmae?mmaeSchema.pages:protocolPages){
+  for(const page of mmae?getProforma(mmae.noteType||'mmae').schema.pages:protocolPages){
    if(mmae){const sheet=document.createElement('section');sheet.className='protocol-print-page mmae-print-page';root.append(sheet);const canvas=renderMmaeSheet(sheet,page.number,mmae,{print:true});images.push(canvas.querySelector('img'));sheets.push(sheet);continue;}
    const sheet=document.createElement('section');sheet.className='protocol-print-page';sheet.dataset.pageNumber=String(page.number);sheet.setAttribute('aria-label',page.title);
    const canvas=document.createElement('div');canvas.className='protocol-form-canvas';

@@ -1,6 +1,6 @@
 // Server-created recording order governs background entries, not completion time.
 export function entryTimestamp(entry) {
-  const stamp = ['server-case-wide-v1','server-mmae-v1'].includes(entry.processingMode) ? entry.effectiveAt : entry.createdAt;
+  const stamp = ['server-case-wide-v1','server-mmae-v1','server-procedure-v1'].includes(entry.processingMode) ? entry.effectiveAt : entry.createdAt;
   if (Number.isFinite(stamp?.seconds)) return [stamp.seconds, stamp.nanoseconds || 0];
   const ms = Date.parse(entry.recordedAt || '');
   if (!Number.isFinite(ms)) return [0, 0];
